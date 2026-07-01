@@ -33,7 +33,7 @@ A simple Memory Card Game built with React to practice state management, custom 
 Clone the repository:
 
 ```bash
-
+git clone https://github.com/arshia-ghaemi/memory-card-game.git
 ```
 
 Install dependencies:
