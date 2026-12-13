@@ -1,107 +1,179 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-function useGameLogic(cardValues) {
+const MISMATCH_DELAY = 800;
+
+function shuffleArray(array) {
+  const shuffled = [...array];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+}
+
+// status: "menu" | "playing" | "won" | "lost"
+function useGameLogic(emojiPool, difficulties) {
+  const [difficultyKey, setDifficultyKey] = useState(null);
+  const [status, setStatus] = useState("menu");
   const [cards, setCards] = useState([]);
-  const [flipped, setFlipped] = useState([]);
+  const [flipped, setFlipped] = useState([]); // carts just id
   const [score, setScore] = useState(0);
   const [moves, setMoves] = useState(0);
-  const [isLocked, setIsLocked] = useState(false);
+  const [timeLeft, setTimeLeft] = useState(0);
+  const [hasStarted, setHasStarted] = useState(false); // started counting time first click
 
-  const shuffleArray = (array) => {
-    const shuffled = [...array];
+  const lockRef = useRef(false); 
+  const mismatchTimeoutRef = useRef(null);
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
 
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+  const config = difficultyKey ? difficulties[difficultyKey] : null;
+  const totalPairs = config ? config.pairs : 0;
 
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
+  function clearPendingTimeout() {
+    clearTimeout(mismatchTimeoutRef.current);
+    mismatchTimeoutRef.current = null;
+  }
 
-    return shuffled;
-  };
+  function startGame(key) {
+    const cfg = difficulties[key];
+    clearPendingTimeout();
 
-  function initializeGame() {
-    const shuffledValues = shuffleArray(cardValues);
-    const finalCards = shuffledValues.map((value, index) => ({
+    const chosen = shuffleArray(emojiPool).slice(0, cfg.pairs);
+    const deck = shuffleArray([...chosen, ...chosen]).map((value, index) => ({
       id: index,
       value,
       isFlipped: false,
       isMatch: false,
     }));
-    setCards(finalCards);
+
+    lockRef.current = false;
+    setDifficultyKey(key);
+    setCards(deck);
     setFlipped([]);
-    setMoves(0);
     setScore(0);
+    setMoves(0);
+    setTimeLeft(cfg.time);
+    setHasStarted(false);
+    setStatus("playing");
   }
 
-  function handleMatch(firstCard, secondCard) {
+  function restartGame() {
+    if (difficultyKey) startGame(difficultyKey);
+  }
+
+  function backToMenu() {
+    clearPendingTimeout();
+    lockRef.current = false;
+    setStatus("menu");
+    setDifficultyKey(null);
+    setCards([]);
+    setFlipped([]);
+  }
+
+  function handleMatch(firstId, secondId) {
     setCards((prev) =>
       prev.map((card) =>
-        card.value === firstCard.value ? { ...card, isMatch: true } : card,
+        card.id === firstId || card.id === secondId
+          ? { ...card, isMatch: true }
+          : card,
       ),
     );
-
     setScore((prev) => prev + 1);
     setMoves((prev) => prev + 1);
-
     setFlipped([]);
-    setIsLocked(false);
+    lockRef.current = false;
   }
 
-  function handleMismatch(firstCard, secondCard) {
-    setTimeout(() => {
+  function handleMismatch(firstId, secondId) {
+    mismatchTimeoutRef.current = setTimeout(() => {
       setCards((prev) =>
         prev.map((card) =>
-          card.id === firstCard.id || card.id === secondCard.id
+          card.id === firstId || card.id === secondId
             ? { ...card, isFlipped: false }
             : card,
         ),
       );
-
       setMoves((prev) => prev + 1);
-
       setFlipped([]);
-      setIsLocked(false);
-    }, 800);
+      lockRef.current = false;
+      mismatchTimeoutRef.current = null;
+    }, MISMATCH_DELAY);
   }
 
   function handleCardClick(card) {
-    if (isLocked) return;
+    if (status !== "playing") return;
+    if (lockRef.current) return;
 
-    if (card.isFlipped) return;
+    // همیشه از آخرین state کارت رو چک می‌کنیم، نه snapshot قدیمی
+    const current = cardsRef.current.find((c) => c.id === card.id);
+    if (!current || current.isFlipped || current.isMatch) return;
 
-    if (card.isMatch) return;
-    //flipped card
+    if (!hasStarted) setHasStarted(true);
+
     setCards((prev) =>
       prev.map((item) =>
         item.id === card.id ? { ...item, isFlipped: true } : item,
       ),
     );
-
-    setFlipped((prev) => [...prev, card]);
+    setFlipped((prev) => [...prev, card.id]);
   }
 
+  // check pair match when two cards are flipped
   useEffect(() => {
-    // Return if 2 cards were not selected.
     if (flipped.length !== 2) return;
 
-    // Don't allow the click until the end of the review.
-    setIsLocked(true);
+    lockRef.current = true;
+    const [firstId, secondId] = flipped;
+    const first = cardsRef.current.find((c) => c.id === firstId);
+    const second = cardsRef.current.find((c) => c.id === secondId);
 
-    const [firstCard, secondCard] = flipped;
-
-    if (firstCard.value === secondCard.value) {
-      handleMatch(firstCard, secondCard);
+    if (first.value === second.value) {
+      handleMatch(firstId, secondId);
     } else {
-      handleMismatch(firstCard, secondCard);
+      handleMismatch(firstId, secondId);
     }
   }, [flipped]);
+
+  // تایمر معکوس
+  useEffect(() => {
+    if (status !== "playing" || !hasStarted) return;
+    const id = setInterval(() => setTimeLeft((t) => t - 1), 1000);
+    return () => clearInterval(id);
+  }, [status, hasStarted]);
+
+  // باخت: تمام شدن زمان
+  useEffect(() => {
+    if (status === "playing" && hasStarted && timeLeft <= 0) {
+      clearPendingTimeout();
+      lockRef.current = true;
+      setStatus("lost");
+    }
+  }, [timeLeft, status, hasStarted]);
+
+  // برد: همه جفت‌ها پیدا شدن
+  useEffect(() => {
+    if (status === "playing" && totalPairs > 0 && score === totalPairs) {
+      setStatus("won");
+    }
+  }, [score, totalPairs, status]);
+
+  // پاکسازی موقع unmount
+  useEffect(() => clearPendingTimeout, []);
 
   return {
     cards,
     score,
     moves,
+    timeLeft,
+    status,
+    config,
+    difficultyKey,
+    totalPairs,
     handleCardClick,
-    initializeGame,
+    startGame,
+    restartGame,
+    backToMenu,
   };
 }
 
